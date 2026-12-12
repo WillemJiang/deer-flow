@@ -1,4 +1,4 @@
-name: Measure backend test durations
+name: Verify refreshed backend test durations
 on:
   push:
     branches: ['codex/measure-backend-durations-bf7baea899']
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  measure:
+  verify:
     if: github.repository == 'WillemJiang/deer-flow'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -15,7 +15,7 @@ jobs:
       fail-fast: false
       matrix:
         sample: [1, 2, 3]
-        shard: [4, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
 
     services:
       postgres:
@@ -48,7 +48,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: bf7baea899371e48d862ed8c2fdcc1dd96e016ae
+          ref: 5a5bae0647b4f90c8fec377e486ee6b0f13e5444
           persist-credentials: false
 
       - name: Set up Python
@@ -66,7 +66,7 @@ jobs:
         working-directory: backend
         run: uv sync --group dev --extra postgres
 
-      - name: Record durations and selected node IDs
+      - name: Run unit tests of backend and record selected IDs
         working-directory: backend
         env:
           # Expose the job's Postgres service to the cross-pod dedupe integration
@@ -81,9 +81,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 'bf7baea899371e48d862ed8c2fdcc1dd96e016ae'
+          test "$(git rev-parse HEAD)" = '5a5bae0647b4f90c8fec377e486ee6b0f13e5444'
           mkdir -p "$RUNNER_TEMP/result"
-          cp .test_durations "$RUNNER_TEMP/result/timings.json"
+          echo "15e3c9b0b0317c0c8ae81a44af2b41f40ad211f367fbbee36265bc04796da880  .test_durations" | sha256sum --check -
           cat > "$RUNNER_TEMP/shard_manifest.py" <<'PY'
           import json
           import os
@@ -94,22 +94,14 @@ jobs:
               assert len(ids) == len(set(ids)) and ids
               (Path(os.environ["RUNNER_TEMP"]) / "result" / "ids.json").write_text(json.dumps(ids))
           PY
-          if [[ "$SHARD" == "0" ]]; then
-            PYTHONPATH=.:$RUNNER_TEMP PYTHONIOENCODING=utf-8 PYTHONUTF8=1 uv run pytest -p shard_manifest --collect-only -m "not live and not bundled_extension and not benchmark" --ignore=tests/blocking_io tests/ -q > "$RUNNER_TEMP/collection.log" || { tail -80 "$RUNNER_TEMP/collection.log"; exit 1; }
-            tail -3 "$RUNNER_TEMP/collection.log"
-          else
-            sed -e 's|PYTHONPATH=\. |PYTHONPATH=.:$(RUNNER_TEMP) |g' \
-                -e 's|--store-durations --clean-durations|--splits 8 --group $(GROUP) --splitting-algorithm least_duration -p shard_manifest --store-durations --clean-durations|' \
-                Makefile > "$RUNNER_TEMP/measure.mk"
-            make -n -f "$RUNNER_TEMP/measure.mk" test-shard-durations GROUP="$SHARD" DURATIONS_FILE="$RUNNER_TEMP/result/timings.json" > "$RUNNER_TEMP/run-pytest.sh"
-            bash -e "$RUNNER_TEMP/run-pytest.sh"
-          fi
+          sed -e 's|PYTHONPATH=\. |PYTHONPATH=.:$(RUNNER_TEMP) |g' -e 's|--splits | -p shard_manifest --splits |g' Makefile > "$RUNNER_TEMP/verify.mk"
+          make -f "$RUNNER_TEMP/verify.mk" test-shard SPLITS=8 GROUP="$SHARD"
           git diff --exit-code -- .test_durations
-          sha256sum "$RUNNER_TEMP/result/"*.json
-      - name: Upload successful sample
+          sha256sum "$RUNNER_TEMP/result/ids.json"
+      - name: Upload selected test IDs
         uses: actions/upload-artifact@v4
         with:
-          name: measure-${{ matrix.sample }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/result/*.json
+          name: verify-${{ matrix.sample }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/result/ids.json
           if-no-files-found: error
           retention-days: 7
